@@ -7,6 +7,7 @@ import {
 } from "./common";
 import { ANIM_FORMATS, emojiUrl, transformContent } from "./msgProcessor";
 import { patched, probe, stats } from "./patches/picker";
+import { learned } from "./common";
 
 const { sendBotMessage } = findByProps("sendBotMessage");
 
@@ -16,7 +17,7 @@ const HELP = `debug | probe | reset | size <n> | anim <${Object.keys(ANIM_FORMAT
 function statsLines() {
     const keys = Object.keys(stats);
     if (!keys.length) return ["calls: none yet. Open the emoji picker in this channel, then run /freemoji again"];
-    return keys.map(k => `- ${k}: ${stats[k].calls} calls, ${stats[k].unlocked} unlocked, args=${stats[k].shape}, intention=${stats[k].intention}`);
+    return keys.map(k => `- ${k}: ${stats[k].calls} calls, ${stats[k].unlocked} unlocked, intention=${stats[k].intention}\n  args: ${stats[k].sample}`);
 }
 
 function debugInfo(channelId: string, emojiArg?: string) {
@@ -27,6 +28,7 @@ function debugInfo(channelId: string, emojiArg?: string) {
         `reason enum: ${UnavailableReasons ? Object.keys(UnavailableReasons).filter(k => isNaN(+k)).join(", ") : "NOT FOUND"}`,
         `intention enum: ${EmojiIntention ? `CHAT=${EmojiIntention.CHAT} STICKER=${EmojiIntention.GUILD_STICKER_RELATED_EMOJI} AUTO=${EmojiIntention.AUTO_SUGGESTION}` : "NOT FOUND (using 3/4/10)"}`,
         `patched: ${patched.join(", ") || "nothing"}`,
+        `external-block reason learned: ${[...learned.keys()].map(String).join(", ") || "not yet"}`,
         `settings: ${TOGGLES.map(t => `${t}=${storage[t]}`).join(" ")} size=${storage.emojiSize} anim=${storage.animFormat}`,
         "**picker calls since load/reset:**",
         ...statsLines(),

@@ -1,4 +1,4 @@
-import { findByProps, findByStoreName } from "@vendetta/metro";
+import { findAll, findByProps, findByStoreName } from "@vendetta/metro";
 import { constants } from "@vendetta/metro/common";
 import { storage } from "@vendetta/plugin";
 
@@ -11,8 +11,28 @@ export const EmojiStore = findByStoreName("EmojiStore");
 export const EmojiUtils = findByProps("getEmojiUnavailableReason");
 export const RoleSubUtils = findByProps("isUnusableRoleSubscriptionEmoji");
 
-export const UnavailableReasons =
-    findByProps("DISALLOW_EXTERNAL", "PREMIUM_LOCKED") ?? findByProps("DISALLOW_EXTERNAL") ?? null;
+function findReasonEnum() {
+    const direct = findByProps("DISALLOW_EXTERNAL", "PREMIUM_LOCKED") ?? findByProps("DISALLOW_EXTERNAL");
+    if (direct) return direct;
+    // Mobile may nest it under a named export (e.g. m.EmojiDisabledReasons)
+    try {
+        let hit: any = null;
+        findAll(m => {
+            if (hit || !m || typeof m !== "object") return false;
+            try {
+                for (const k of Object.keys(m)) {
+                    const v = m[k];
+                    if (v && typeof v === "object" && "DISALLOW_EXTERNAL" in v) { hit = v; break; }
+                }
+            } catch { }
+            return false;
+        });
+        return hit;
+    } catch {
+        return null;
+    }
+}
+export const UnavailableReasons = findReasonEnum();
 
 // desktop: REACTION=0, STATUS=1, CHAT=3, GUILD_STICKER_RELATED_EMOJI=4, AUTO_SUGGESTION=10
 export const EmojiIntention = findByProps("REACTION", "CHAT", "GUILD_STICKER_RELATED_EMOJI") ?? null;
@@ -21,6 +41,8 @@ export const USE_EXTERNAL_EMOJIS = constants?.Permissions?.USE_EXTERNAL_EMOJIS ?
 
 /** True while Freemoji asks for real permissions, so the optional perm bypass never fools us. */
 export const realPerms = { asking: false };
+/** While set, the PermissionStore.can patch answers "yes" for Use External Emojis (used to probe reasons). */
+export const forcePerm = { on: false };
 
 export function hasNitro(): boolean {
     const t = UserStore.getCurrentUser()?.premiumType;
@@ -84,8 +106,30 @@ export function reasonName(reason: any): string {
     return String(reason);
 }
 
-export function isBypassableReason(reason: any): boolean {
-    return reason != null && reasonName(reason) === "DISALLOW_EXTERNAL";
+/** What we've learned about each reason value: true = it's the external-emoji block. */
+export const learned = new Map<any, boolean>();
+
+/**
+ * Is this block only "external emojis not allowed here"? Uses the enum name when it exists;
+ * otherwise asks Discord again with the external-emoji permission faked — if that clears it,
+ * it was the external block. Results are cached per reason value.
+ */
+export function isBypassableReason(reason: any, reasonArgs?: any[]): boolean {
+    if (reason == null) return false;
+    if (UnavailableReasons) return reasonName(reason) === "DISALLOW_EXTERNAL";
+    if (learned.has(reason)) return learned.get(reason)!;
+    if (!reasonArgs) return false;
+    forcePerm.on = true;
+    let again: any;
+    try {
+        again = realUnavailableReason(...reasonArgs);
+    } finally {
+        forcePerm.on = false;
+    }
+    const ext = again == null;
+    // only cache positives; a negative could be another reason that the same value shares by accident
+    if (ext) learned.set(reason, true);
+    return ext;
 }
 
 /**
@@ -119,9 +163,18 @@ export function shouldUnlockArgs(args: any[]): boolean {
     if (!intentionAllowed(ctx.intention)) return false;
     // getEmojiUnavailableReason always takes { emoji, channel, intention }
     const reasonArgs = ctx.shape === "object" ? args : [{ emoji: ctx.emoji, channel: ctx.channel, intention: ctx.intention }];
-    return isBypassableReason(realUnavailableReason(...reasonArgs));
+    return isBypassableReason(realUnavailableReason(...reasonArgs), reasonArgs);
 }
 
 export function shouldUnlockEmoji(baseArgs: any[], emoji: any): boolean {
     return shouldUnlockArgs(readCtx(baseArgs).rebuild(emoji));
+}
+
+/** Unlock check for one emoji in the current channel's chat picker (for list-returning helpers). */
+export function shouldUnlockInChannel(emoji: any, channel?: any): boolean {
+    if (!storage.showInPicker || !emoji || typeof emoji !== "object") return false;
+    const ch = channel?.guild_id !== undefined ? channel : ChannelStore.getChannel(SelectedChannelStore.getChannelId());
+    if (!ch) return false;
+    const args = [{ emoji, channel: ch, intention: EmojiIntention?.CHAT ?? 3 }];
+    return isBypassableReason(realUnavailableReason(...args), args);
 }
