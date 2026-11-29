@@ -31,6 +31,8 @@ export default () => {
                     sub="Vencord doesn't do this; enable to also get them while typing :name" />
                 <Toggle k="anyIntention" icon="ic_warning_24px" label="Unlock in every picker"
                     sub="Debug: ignore which picker is open (reactions included — those won't actually work)" />
+                <Toggle k="permBypassChat" icon="ic_emoji_24px" label="Show other servers in the chat picker"
+                    sub="Fakes the external-emoji permission for the chat picker only, so server categories appear" />
                 <Toggle k="permBypass" icon="ic_warning_24px" label="Fallback: fake external-emoji permission"
                     sub="If the above doesn't un-hide them on your Discord build. Also affects reaction/status pickers." />
             </FormSection>

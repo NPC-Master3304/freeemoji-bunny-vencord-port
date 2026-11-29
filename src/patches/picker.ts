@@ -3,7 +3,7 @@ import { findAll } from "@vendetta/metro";
 import { logger } from "@vendetta";
 import { storage } from "@vendetta/plugin";
 import {
-    EmojiStore, EmojiUtils, PermissionStore, forcePerm, withForcedPerm, isBypassableReason, intentionAllowed, isExternalEmojiPerm,
+    EmojiStore, EmojiUtils, PermissionStore, forcePerm, withForcedPerm, intentionTrack, currentIntention, isBypassableReason, intentionAllowed, isExternalEmojiPerm,
     readCtx, realPerms, realUnavailableReason, shouldUnlockArgs, shouldUnlockEmoji,
 } from "../common";
 
@@ -75,11 +75,25 @@ modules.forEach((mod, i) => {
         const label = modules.length > 1 ? `${key}#${i}` : key;
 
         if (key === "getEmojiUnavailableReason") {
-            tryPatch(label, key, mod, (args, ret) => {
-                const unlock = ret != null && storage.showInPicker && intentionAllowed(readCtx(args).intention) && isBypassableReason(ret, args);
-                stat(label, args, unlock);
-                return unlock ? null : ret;
-            });
+            try {
+                patches.push(instead(key, mod, (args, orig) => {
+                    const intention = readCtx(args).intention;
+                    if (intention !== undefined) intentionTrack.last = intention;
+                    intentionTrack.stack.push(intention);
+                    let ret: any;
+                    try {
+                        ret = orig(...args);
+                    } finally {
+                        intentionTrack.stack.pop();
+                    }
+                    const unlock = ret != null && storage.showInPicker && intentionAllowed(intention) && isBypassableReason(ret, args);
+                    stat(label, args, unlock);
+                    return unlock ? null : ret;
+                }));
+                patched.push(label);
+            } catch (e) {
+                logger.warn(`[Freemoji] couldn't patch ${label}`, e);
+            }
         } else if (key === "getEmojiUnavailableReasons") {
             // Builds each picker category: { emojisUnfiltered (shown), emojisDisabled, emojisFilteredCount, ... }.
             // Run it a second time with the external-emoji permission faked and use that answer.
@@ -116,19 +130,24 @@ modules.forEach((mod, i) => {
     }
 });
 
-// Picker search: move bypassable emojis from "locked" to "unlocked"
+// Picker search / :autocomplete: move bypassable emojis from "locked" lists to "unlocked"
 for (const fn of ["searchWithoutFetchingLatest", "search"]) {
     tryPatch(fn, fn, EmojiStore, (args, ret) => {
+        if (args[0]?.intention !== undefined) intentionTrack.last = args[0].intention;
         let freed: any[] = [];
-        if (storage.showInPicker && ret && Array.isArray(ret.locked) && Array.isArray(ret.unlocked) && intentionAllowed(args[0]?.intention)) {
-            freed = ret.locked.filter((e: any) => {
-                const ra = [{ ...(args[0] ?? {}), emoji: e }];
-                return isBypassableReason(realUnavailableReason(...ra), ra);
-            });
+        let out = ret;
+        if (storage.showInPicker && ret && typeof ret === "object" && !Array.isArray(ret) && intentionAllowed(args[0]?.intention)) {
+            const lockedKey = Object.keys(ret).find(k => /locked|filtered|disabled|unavailable/i.test(k) && !/^unlocked$/i.test(k) && Array.isArray(ret[k]));
+            if (lockedKey && Array.isArray(ret.unlocked)) {
+                freed = ret[lockedKey].filter((e: any) => {
+                    const ra = [{ emoji: e, channel: args[0]?.channel, intention: args[0]?.intention }];
+                    return isBypassableReason(realUnavailableReason(...ra), ra);
+                });
+                if (freed.length) out = { ...ret, [lockedKey]: ret[lockedKey].filter((e: any) => !freed.includes(e)), unlocked: [...ret.unlocked, ...freed] };
+            }
         }
-        stat(fn, args, freed.length > 0);
-        if (!freed.length) return ret;
-        return { ...ret, locked: ret.locked.filter((e: any) => !freed.includes(e)), unlocked: [...ret.unlocked, ...freed] };
+        stat(fn, args, freed.length > 0, ret);
+        return out;
     });
 }
 
@@ -140,9 +159,18 @@ try {
             forcePerm.permHits++;
             return true;
         }
-        if (storage.permBypass && !realPerms.asking && isExternalEmojiPerm(args[0])) {
-            stat("PermissionStore.can(EXT)", [], true);
-            return true;
+        if (!realPerms.asking && isExternalEmojiPerm(args[0])) {
+            if (storage.permBypass) {
+                stat("PermissionStore.can(EXT) [permBypass]", [], true);
+                return true;
+            }
+            // Chat-only: fake it unless Discord is currently working for a reaction/status picker
+            if (storage.permBypassChat) {
+                const cur = currentIntention();
+                const ok = storage.showInPicker && intentionAllowed(cur);
+                stat("PermissionStore.can(EXT) [permBypassChat]", [{ intention: cur }], ok);
+                if (ok) return true;
+            }
         }
         return orig(...args);
     }));

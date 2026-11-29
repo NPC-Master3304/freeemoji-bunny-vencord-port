@@ -16,6 +16,7 @@ if (storage.animFormat === undefined) storage.animFormat = storage.gifAnimated =
 delete storage.gifAnimated;
 storage.anyIntention ??= false;
 storage.permBypass ??= false;
+storage.permBypassChat ??= false;
 
 // Migrations
 if (typeof storage.emojiSize === "string") storage.emojiSize = parseInt(storage.emojiSize);

@@ -11,7 +11,7 @@ import { forcePerm, learned } from "./common";
 
 const { sendBotMessage } = findByProps("sendBotMessage");
 
-const TOGGLES = ["showInPicker", "autocomplete", "anyIntention", "permBypass", "hyperlink", "transformEdits", "forceMoji"];
+const TOGGLES = ["showInPicker", "autocomplete", "anyIntention", "permBypass", "permBypassChat", "hyperlink", "transformEdits", "forceMoji"];
 const HELP = `debug | probe | reset | size <n> | anim <${Object.keys(ANIM_FORMATS).join("|")}> | animtest (sends a real message) | toggle: ${TOGGLES.join(", ")}`;
 
 function statsLines() {

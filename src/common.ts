@@ -43,6 +43,13 @@ export const USE_EXTERNAL_EMOJIS = constants?.Permissions?.USE_EXTERNAL_EMOJIS ?
 export const realPerms = { asking: false };
 /** While depth > 0, the PermissionStore.can patch answers "yes" for Use External Emojis (used to probe). */
 export const forcePerm = { depth: 0, runs: 0, permHits: 0 };
+
+/** Which picker intention Discord is currently working for (innermost reason call), or the last one seen. */
+export const intentionTrack = { stack: [] as any[], last: undefined as any };
+export function currentIntention() {
+    const st = intentionTrack.stack;
+    return st.length ? st[st.length - 1] : intentionTrack.last;
+}
 export function withForcedPerm<T>(fn: () => T): T {
     forcePerm.depth++;
     forcePerm.runs++;
