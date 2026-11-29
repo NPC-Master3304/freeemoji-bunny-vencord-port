@@ -130,25 +130,50 @@ modules.forEach((mod, i) => {
     }
 });
 
-// Picker search / :autocomplete: move bypassable emojis from "locked" lists to "unlocked"
+// Picker search bar / :autocomplete. Search only looks in servers you may use emojis from, so
+// (for chat) run it again with the external-emoji permission faked and use that result.
+const searchCount = (r: any) => (r && typeof r === "object" ? Object.values(r).reduce((n: number, v: any) => n + (Array.isArray(v) ? v.length : 0), 0) : 0);
 for (const fn of ["searchWithoutFetchingLatest", "search"]) {
-    tryPatch(fn, fn, EmojiStore, (args, ret) => {
-        if (args[0]?.intention !== undefined) intentionTrack.last = args[0].intention;
-        let freed: any[] = [];
-        let out = ret;
-        if (storage.showInPicker && ret && typeof ret === "object" && !Array.isArray(ret) && intentionAllowed(args[0]?.intention)) {
-            const lockedKey = Object.keys(ret).find(k => /locked|filtered|disabled|unavailable/i.test(k) && !/^unlocked$/i.test(k) && Array.isArray(ret[k]));
-            if (lockedKey && Array.isArray(ret.unlocked)) {
-                freed = ret[lockedKey].filter((e: any) => {
-                    const ra = [{ emoji: e, channel: args[0]?.channel, intention: args[0]?.intention }];
-                    return isBypassableReason(realUnavailableReason(...ra), ra);
-                });
-                if (freed.length) out = { ...ret, [lockedKey]: ret[lockedKey].filter((e: any) => !freed.includes(e)), unlocked: [...ret.unlocked, ...freed] };
+    if (!EmojiStore || typeof EmojiStore[fn] !== "function") continue;
+    try {
+        patches.push(instead(fn, EmojiStore, (args, orig) => {
+            const intention = args[0]?.intention;
+            if (intention !== undefined) intentionTrack.last = intention;
+            intentionTrack.stack.push(intention);
+            let ret: any;
+            try {
+                ret = orig(...args);
+            } finally {
+                intentionTrack.stack.pop();
             }
-        }
-        stat(fn, args, freed.length > 0, ret);
-        return out;
-    });
+            let out = ret;
+            if (storage.showInPicker && ret && typeof ret === "object" && intentionAllowed(intention)) {
+                let alt: any = null;
+                try {
+                    intentionTrack.stack.push(intention);
+                    alt = withForcedPerm(() => orig(...args));
+                } catch { } finally {
+                    intentionTrack.stack.pop();
+                }
+                if (alt && typeof alt === "object" && searchCount(alt) > searchCount(ret)) out = alt;
+                // anything still in a "locked" list only because of the external block -> unlocked
+                const lockedKey = Object.keys(out).find(k => /locked/i.test(k) && !/^unlocked$/i.test(k) && Array.isArray(out[k]));
+                if (lockedKey && Array.isArray(out.unlocked)) {
+                    const freed = out[lockedKey].filter((e: any) => {
+                        const ra = [{ emoji: e, channel: args[0]?.channel, intention }];
+                        return isBypassableReason(realUnavailableReason(...ra), ra);
+                    });
+                    if (freed.length) out = { ...out, [lockedKey]: out[lockedKey].filter((e: any) => !freed.includes(e)), unlocked: [...out.unlocked, ...freed] };
+                }
+            }
+            stat(fn, args, out !== ret, ret);
+            if (stats[fn]) stats[fn].sample = `${stats[fn].sample?.split(" | found")[0]} | found ${searchCount(ret)} -> ${searchCount(out)}`.slice(0, 260);
+            return out;
+        }));
+        patched.push(fn);
+    } catch (e) {
+        logger.warn(`[Freemoji] couldn't patch ${fn}`, e);
+    }
 }
 
 // Last-resort fallback (off by default): tell the UI you have "Use External Emojis" everywhere.

@@ -9,7 +9,7 @@ storage.emojiSize ??= 48;
 storage.hyperlink ??= true;
 storage.forceMoji ??= false;
 storage.showInPicker ??= true;
-storage.autocomplete ??= false;
+storage.autocomplete ??= true;
 storage.transformEdits ??= true;
 // gifAnimated (v2) -> animFormat
 if (storage.animFormat === undefined) storage.animFormat = storage.gifAnimated === false ? "webp" : "gif";
