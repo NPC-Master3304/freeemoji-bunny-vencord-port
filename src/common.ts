@@ -41,8 +41,17 @@ export const USE_EXTERNAL_EMOJIS = constants?.Permissions?.USE_EXTERNAL_EMOJIS ?
 
 /** True while Freemoji asks for real permissions, so the optional perm bypass never fools us. */
 export const realPerms = { asking: false };
-/** While set, the PermissionStore.can patch answers "yes" for Use External Emojis (used to probe reasons). */
-export const forcePerm = { on: false };
+/** While depth > 0, the PermissionStore.can patch answers "yes" for Use External Emojis (used to probe). */
+export const forcePerm = { depth: 0, runs: 0, permHits: 0 };
+export function withForcedPerm<T>(fn: () => T): T {
+    forcePerm.depth++;
+    forcePerm.runs++;
+    try {
+        return fn();
+    } finally {
+        forcePerm.depth--;
+    }
+}
 
 export function hasNitro(): boolean {
     const t = UserStore.getCurrentUser()?.premiumType;
@@ -116,17 +125,13 @@ export const learned = new Map<any, boolean>();
  */
 export function isBypassableReason(reason: any, reasonArgs?: any[]): boolean {
     if (reason == null) return false;
-    if (UnavailableReasons) return reasonName(reason) === "DISALLOW_EXTERNAL";
+    const name = reasonName(reason);
+    if (name === "DISALLOW_EXTERNAL") return true;
+    // enum found AND it names this value as something else -> trust it
+    if (UnavailableReasons && name !== String(reason)) return false;
     if (learned.has(reason)) return learned.get(reason)!;
     if (!reasonArgs) return false;
-    forcePerm.on = true;
-    let again: any;
-    try {
-        again = realUnavailableReason(...reasonArgs);
-    } finally {
-        forcePerm.on = false;
-    }
-    const ext = again == null;
+    const ext = withForcedPerm(() => realUnavailableReason(...reasonArgs)) == null;
     // only cache positives; a negative could be another reason that the same value shares by accident
     if (ext) learned.set(reason, true);
     return ext;

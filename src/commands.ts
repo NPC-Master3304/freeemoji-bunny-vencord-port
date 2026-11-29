@@ -7,7 +7,7 @@ import {
 } from "./common";
 import { ANIM_FORMATS, emojiUrl, transformContent } from "./msgProcessor";
 import { patched, probe, stats } from "./patches/picker";
-import { learned } from "./common";
+import { forcePerm, learned } from "./common";
 
 const { sendBotMessage } = findByProps("sendBotMessage");
 
@@ -25,10 +25,11 @@ function debugInfo(channelId: string, emojiArg?: string) {
     const lines = [
         "**Freemoji debug**",
         `Nitro: ${hasNitro()} | external emoji perm here: ${hasExternalEmojiPerms(channelId)} | guild: ${ch?.guild_id ?? "DM"}`,
-        `reason enum: ${UnavailableReasons ? Object.keys(UnavailableReasons).filter(k => isNaN(+k)).join(", ") : "NOT FOUND"}`,
+        `reason enum: ${UnavailableReasons ? (Object.keys(UnavailableReasons).filter(k => isNaN(+k)).join(", ") || "found but unreadable (probing instead)") : "NOT FOUND (probing instead)"}`,
         `intention enum: ${EmojiIntention ? `CHAT=${EmojiIntention.CHAT} STICKER=${EmojiIntention.GUILD_STICKER_RELATED_EMOJI} AUTO=${EmojiIntention.AUTO_SUGGESTION}` : "NOT FOUND (using 3/4/10)"}`,
         `patched: ${patched.join(", ") || "nothing"}`,
         `external-block reason learned: ${[...learned.keys()].map(String).join(", ") || "not yet"}`,
+        `permission probes: ${forcePerm.runs} runs, ${forcePerm.permHits} times Discord asked for the external-emoji permission during them`,
         `settings: ${TOGGLES.map(t => `${t}=${storage[t]}`).join(" ")} size=${storage.emojiSize} anim=${storage.animFormat}`,
         "**picker calls since load/reset:**",
         ...statsLines(),
@@ -82,6 +83,8 @@ export default () => registerCommand({
         }
         if (action === "reset") {
             for (const k of Object.keys(stats)) delete stats[k];
+            forcePerm.runs = 0;
+            forcePerm.permHits = 0;
             return say("Freemoji: call counters reset");
         }
         const anim = action.match(/^anim\s+(\w+)$/);

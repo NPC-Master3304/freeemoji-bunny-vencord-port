@@ -3,7 +3,7 @@ import { findAll } from "@vendetta/metro";
 import { logger } from "@vendetta";
 import { storage } from "@vendetta/plugin";
 import {
-    EmojiStore, EmojiUtils, PermissionStore, forcePerm, shouldUnlockInChannel, isBypassableReason, intentionAllowed, isExternalEmojiPerm,
+    EmojiStore, EmojiUtils, PermissionStore, forcePerm, withForcedPerm, isBypassableReason, intentionAllowed, isExternalEmojiPerm,
     readCtx, realPerms, realUnavailableReason, shouldUnlockArgs, shouldUnlockEmoji,
 } from "../common";
 
@@ -22,14 +22,14 @@ const patches: (() => void)[] = [];
 
 const PICKER_FN = /^(getEmojiUnavailableReasons?|isEmoji(Filtered|Disabled|Locked|FilteredOrLocked|PremiumLocked|Unavailable)\w*)$/;
 
-function stat(name: string, args: any[], unlocked: boolean) {
+function stat(name: string, args: any[], unlocked: boolean, ret?: any) {
     const s = (stats[name] ??= { calls: 0, unlocked: 0 });
     s.calls++;
     if (unlocked) s.unlocked++;
     const ctx = readCtx(args);
     s.shape = ctx.shape;
     s.intention = ctx.intention;
-    s.sample ??= args.map(describe).join(" | ");
+    s.sample ??= (args.map(describe).join(" | ") + (ret !== undefined ? ` -> ${describe(ret)}` : "")).slice(0, 220);
 }
 
 function tryPatch(label: string, name: string, obj: any, cb: (args: any[], ret: any) => any) {
@@ -42,12 +42,11 @@ function tryPatch(label: string, name: string, obj: any, cb: (args: any[], ret: 
     }
 }
 
-const filterEmojiList = (v: any, baseArgs: any[]) => {
-    const keep = (e: any) => !shouldUnlockEmoji(baseArgs, typeof e === "object" ? e : EmojiStore.getCustomEmojiById(e));
-    if (v instanceof Set) return new Set([...v].filter(keep));
-    if (Array.isArray(v)) return v.filter(keep);
-    return v;
-};
+const size = (v: any) => (v == null ? 0 : typeof v === "number" ? v : v.size ?? v.length ?? 0);
+const differs = (a: any, b: any) =>
+    size(a.emojisUnfiltered) !== size(b.emojisUnfiltered) ||
+    size(a.emojisDisabled) !== size(b.emojisDisabled) ||
+    size(a.emojisFilteredCount) !== size(b.emojisFilteredCount);
 
 // Every module that exports one of the picker helpers (mobile splits them across modules).
 let modules: any[] = [];
@@ -78,23 +77,30 @@ modules.forEach((mod, i) => {
                 return unlock ? null : ret;
             });
         } else if (key === "getEmojiUnavailableReasons") {
-            tryPatch(label, key, mod, (args, ret) => {
-                let changed = false;
-                if (ret && typeof ret === "object" && storage.showInPicker) {
-                    stats[label] && (stats[label].sample = `${stats[label].sample ?? args.map(describe).join(" | ")} -> ${describe(ret)}`);
-                    for (const k of Object.keys(ret)) {
-                        if (/unfiltered/i.test(k) || !/disabled|locked|unavailable|filtered/i.test(k)) continue;
-                        const before = ret[k]?.size ?? ret[k]?.length;
-                        const channel = args.find(a => a && typeof a === "object" && "guild_id" in a);
-                        const keep = (e: any) => !shouldUnlockInChannel(typeof e === "object" ? e : EmojiStore.getCustomEmojiById(e), channel);
-                        if (ret[k] instanceof Set) ret[k] = new Set([...ret[k]].filter(keep));
-                        else if (Array.isArray(ret[k])) ret[k] = ret[k].filter(keep);
-                        if ((ret[k]?.size ?? ret[k]?.length) !== before) changed = true;
+            // Builds each picker category: { emojisUnfiltered (shown), emojisDisabled, emojisFilteredCount, ... }.
+            // Run it a second time with the external-emoji permission faked and use that answer.
+            try {
+                patches.push(instead(key, mod, (args, orig) => {
+                    const ret = orig(...args);
+                    let out = ret;
+                    if (storage.showInPicker && ret && typeof ret === "object" && intentionAllowed(args[0]?.intention)) {
+                        let alt: any = null;
+                        try {
+                            alt = withForcedPerm(() => orig(...args));
+                        } catch { }
+                        if (alt && typeof alt === "object" && differs(ret, alt)) {
+                            // take only the visibility parts; keep everything else from the real result
+                            out = { ...ret };
+                            for (const k of ["emojisUnfiltered", "emojisDisabled", "emojisFilteredCount"]) if (k in alt) out[k] = alt[k];
+                        }
                     }
-                }
-                stat(label, args, changed);
-                return ret;
-            });
+                    stat(label, args, out !== ret, ret);
+                    return out;
+                }));
+                patched.push(label);
+            } catch (e) {
+                logger.warn(`[Freemoji] couldn't patch ${label}`, e);
+            }
         } else {
             // isEmojiFiltered / isEmojiDisabled / ... -> boolean
             tryPatch(label, key, mod, (args, ret) => {
@@ -126,7 +132,10 @@ for (const fn of ["searchWithoutFetchingLatest", "search"]) {
 // Downside: reaction/status pickers also show them, and those can't be faked.
 try {
     patches.push(instead("can", PermissionStore, (args, orig) => {
-        if (forcePerm.on && isExternalEmojiPerm(args[0])) return true;
+        if (forcePerm.depth > 0 && isExternalEmojiPerm(args[0])) {
+            forcePerm.permHits++;
+            return true;
+        }
         if (storage.permBypass && !realPerms.asking && isExternalEmojiPerm(args[0])) {
             stat("PermissionStore.can(EXT)", [], true);
             return true;
