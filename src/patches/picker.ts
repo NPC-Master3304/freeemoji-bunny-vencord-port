@@ -65,9 +65,13 @@ try {
 // The scan can only add modules, never lose the one we already know about
 if (EmojiUtils && !modules.includes(EmojiUtils)) modules.unshift(EmojiUtils);
 
+// The same functions can be exposed by more than one module; patch each function only once
+const seenFns = new Set<Function>();
 modules.forEach((mod, i) => {
     for (const key of Object.keys(mod)) {
         if (!PICKER_FN.test(key) || typeof mod[key] !== "function") continue;
+        if (seenFns.has(mod[key])) continue;
+        seenFns.add(mod[key]);
         const label = modules.length > 1 ? `${key}#${i}` : key;
 
         if (key === "getEmojiUnavailableReason") {
